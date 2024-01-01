@@ -4,16 +4,19 @@ import subprocess
 from datetime import date, timedelta
 
 FILE_PATH = "info.txt"
-START_DATE = date(2026, 1, 1)
-END_DATE = date(2026, 12, 17)  # 2026-12-18 already has the initial commit
-TARGET_DAYS_BEFORE_TODAY = 299  # 299 + 2026-12-18 = 300 active days in 2026
 TZ_OFFSET = "+03:00"
-SEED = 2026
+
+# Year -> (target_commits, active_days, max_commits_per_day, seed)
+YEAR_PLANS = {
+    2024: (500, 220, 4, 2024),
+    2025: (200, 120, 3, 2025),
+}
 
 
-def git_commit(message: str, commit_date: date, files_to_add: list[str]) -> None:
+def git_commit(message: str, commit_date: date, extra_files: list[str] | None = None) -> None:
     """Create a commit backdated to noon on commit_date."""
-    subprocess.run(["git", "add", *files_to_add], check=True)
+    if extra_files:
+        subprocess.run(["git", "add", *extra_files], check=True)
 
     date_str = f"{commit_date.isoformat()}T12:00:00{TZ_OFFSET}"
     env = os.environ.copy()
@@ -25,6 +28,7 @@ def git_commit(message: str, commit_date: date, files_to_add: list[str]) -> None
             "git",
             "commit",
             "-q",
+            "-a",
             "--allow-empty",
             "-m",
             message,
@@ -36,38 +40,45 @@ def git_commit(message: str, commit_date: date, files_to_add: list[str]) -> None
     )
 
 
-def generate_2026_commits() -> None:
-    """Generate commits across 299 sampled 2026 days plus 2026-12-18 (300 total)."""
-    rng = random.Random(SEED)
+def distribute_commits(
+    year: int, target_commits: int, active_days: int, max_per_day: int, seed: int
+) -> list[tuple[date, int]]:
+    """Sample active_days in `year` and distribute target_commits across them."""
+    rng = random.Random(seed)
+    start = date(year, 1, 1)
+    end = date(year, 12, 31)
+    all_days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
 
-    total_days = (END_DATE - START_DATE).days + 1
-    all_days = [START_DATE + timedelta(days=offset) for offset in range(total_days)]
-    selected_days = sorted(rng.sample(all_days, TARGET_DAYS_BEFORE_TODAY))
+    chosen_days = sorted(rng.sample(all_days, active_days))
+    counts = [1] * active_days
 
-    total_commits = 0
-    for day in selected_days:
-        commits_today = rng.randint(1, 5)
-        for i in range(1, commits_today + 1):
-            msg = f"{day.isoformat()} commit {i}"
-            with open(FILE_PATH, "w", encoding="utf-8") as f:
-                f.write(msg + "\n")
-            git_commit(msg, day, [FILE_PATH])
-            total_commits += 1
+    remaining = target_commits - active_days
+    while remaining > 0:
+        idx = rng.randrange(active_days)
+        if counts[idx] < max_per_day:
+            counts[idx] += 1
+            remaining -= 1
 
-    # Include script.py and pattern.json on today's date (2026-12-18)
-    today = date(2026, 12, 18)
-    msg = f"{today.isoformat()} add 2026 commit script"
-    with open(FILE_PATH, "w", encoding="utf-8") as f:
-        f.write(msg + "\n")
-    git_commit(msg, today, [FILE_PATH, "script.py", "pattern.json"])
-    total_commits += 1
+    return list(zip(chosen_days, counts))
 
-    print(
-        f"Generated {total_commits} commits across "
-        f"{len(selected_days) + 1} active days in 2026 "
-        f"({selected_days[0]} to {today})."
-    )
+
+def main() -> None:
+    """Generate configured commits for 2024 and 2025."""
+    # Stage script.py changes first so `-a` includes it on the first commit
+    subprocess.run(["git", "add", "script.py"], check=True)
+
+    for year, (target_commits, active_days, max_per_day, seed) in sorted(YEAR_PLANS.items()):
+        schedule = distribute_commits(year, target_commits, active_days, max_per_day, seed)
+        created = 0
+        for day, count in schedule:
+            for i in range(1, count + 1):
+                msg = f"{day.isoformat()} commit {i}"
+                with open(FILE_PATH, "w", encoding="utf-8") as f:
+                    f.write(msg + "\n")
+                git_commit(msg, day)
+                created += 1
+        print(f"{year}: generated {created} commits across {len(schedule)} active days.")
 
 
 if __name__ == "__main__":
-    generate_2026_commits()
+    main()
